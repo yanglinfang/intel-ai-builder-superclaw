@@ -37,7 +37,7 @@ export type CommandDeps = {
   defaultModel?: Config["model"];
 };
 
-const HELP_TEXT = `/opus - Claude Opus 4.5\n/codex - GPT 5.2 Codex\n/pair <code> - pair this chat with a private Telegram bot\n/dir <path> - bind this chat to a workspace directory\n/dir - show current directory\n/cd <path> - alias for /dir\n/agent - show workspace agent scope/path\n/model - show current\n/reset - start fresh\n/help - this`;
+const HELP_TEXT = `/opus - Claude Opus 4.5\n/codex - GPT 5.2 Codex\n/pair <code> - pair this chat with a private Telegram bot\n/dir <path> - bind this chat to a workspace directory\n/dir - show current directory\n/cd <path> - alias for /dir\n/agent - show workspace agent scope/path\n/model - show current\n/stop - stop Telegram requests\n/retry - retry the last Telegram prompt in a new branch\n/reset - start fresh\n/help - this`;
 
 /**
  * Returns true when the text was consumed as a command, false when the caller

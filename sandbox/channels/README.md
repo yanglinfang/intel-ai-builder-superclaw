@@ -13,6 +13,37 @@ health server on a port from 18848-18851. Sandbox Manager owns its tokens and co
   [`sandbox/server/src/mcp/`](../server/src/mcp/README.md).
 - **Dependencies:** Bun 1.3+, `@opencode-ai/sdk`, `@slack/socket-mode`, `@slack/web-api`, `grammy`.
 
+## Telegram conversation controls
+
+Private chats support these controls after the existing pairing check:
+
+- **Live reply preview:** assistant text streams through Telegram drafts, at most once every
+  1.5 seconds. Reasoning, tool output, and child-session messages are excluded. A normal
+  persistent message delivers the final answer. If drafts are unavailable or rate-limited,
+  the turn continues with its final answer.
+- **Stop:** use the inline Stop button or `/stop` to abort the active request and discard
+  queued requests in that conversation. Completed file, browser, or external actions are
+  not undone.
+- **Edit:** edit a text prompt in Telegram, then confirm **Stop & apply edit in a new branch**.
+  The bridge stops current work and forks immediately before the original prompt. It does
+  not silently rerun an edit. Later conversation history stays in the original branch.
+- **Retry:** use **Retry in a new branch** or `/retry` to replay the original prompt from
+  that same boundary. Actions may run again. The current permission mode is retained.
+
+Controls apply to tracked turns in the currently bound session. Old buttons expire after a
+replay or session reset; edits to attachments are not supported. A queued prompt must start
+before it can be replayed. Turn metadata, including prompt text and pending edits, is stored
+in the router's local SQLite database, retaining the latest 100 turns per bot/chat. Restarting
+preserves that metadata, but does not resume interrupted generation automatically.
+
+Desktop-only approval dialogs, model-selection buttons, and a session browser are not included
+in this iteration. Existing channel permission checks remain in force.
+
+To verify on a phone: ask for a long answer and observe the preview; press Stop; edit a text
+prompt and confirm the branch; then try Retry. Check that old buttons and pre-reset turns do
+not affect the current session. Automated coverage is in
+`test/unit/telegram-experience.test.js`.
+
 ## Run from source
 
 ```powershell

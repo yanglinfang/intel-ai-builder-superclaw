@@ -29,6 +29,8 @@ export type Adapter = {
   ) => Promise<{ ts: string }>;
   sendFile?: (peerId: string, filePath: string, caption?: string, data?: Uint8Array) => Promise<void>;
   sendTyping?: (peerId: string) => Promise<void>;
+  sendDraft?: (peerId: string, draftId: number, text: string) => Promise<void>;
+  telegramControls?: (peerId: string, text: string, turnId: number, action: "stop" | "retry" | "apply-edit", messageId?: number, token?: string) => Promise<number>;
   setStatus?: (peerId: string, threadTs: string, status: string) => Promise<{ ok: boolean; error?: string }>;
   clearStatus?: (peerId: string, threadTs: string) => Promise<{ ok: boolean; error?: string }>;
 };

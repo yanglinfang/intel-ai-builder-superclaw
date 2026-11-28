@@ -5,6 +5,8 @@ import { Database } from "bun:sqlite";
 
 import type { ChannelName } from "./config.js";
 
+import type { TelegramTurn } from "./telegram-turns.js";
+
 type SessionRow = {
   channel: ChannelName;
   identity_id: string;
@@ -64,6 +66,11 @@ export class BridgeStore {
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL,
         PRIMARY KEY (channel, identity_id, peer_id)
+      );
+      CREATE TABLE IF NOT EXISTS telegram_turns (
+        identity_id TEXT NOT NULL, peer_id TEXT NOT NULL, message_id INTEGER NOT NULL,
+        body TEXT NOT NULL, updated_at INTEGER NOT NULL,
+        PRIMARY KEY (identity_id, peer_id, message_id)
       );
       CREATE TABLE IF NOT EXISTS settings (
         key TEXT PRIMARY KEY,
@@ -144,6 +151,22 @@ export class BridgeStore {
     } catch {
       // ignore
     }
+  }
+
+  getTelegramTurn(identityId: string, peerId: string, messageId?: number): TelegramTurn | null {
+    const row = messageId === undefined
+      ? this.db.prepare("SELECT body FROM telegram_turns WHERE identity_id=? AND peer_id=? ORDER BY updated_at DESC, message_id DESC LIMIT 1").get(identityId, peerId)
+      : this.db.prepare("SELECT body FROM telegram_turns WHERE identity_id=? AND peer_id=? AND message_id=?").get(identityId, peerId, messageId);
+    return row ? JSON.parse((row as { body: string }).body) as TelegramTurn : null;
+  }
+
+  saveTelegramTurn(identityId: string, peerId: string, turn: TelegramTurn): void {
+    this.db.prepare(`INSERT INTO telegram_turns VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(identity_id,peer_id,message_id) DO UPDATE SET body=excluded.body, updated_at=excluded.updated_at`)
+      .run(identityId, peerId, turn.messageId, JSON.stringify(turn), Date.now());
+    this.db.prepare(`DELETE FROM telegram_turns WHERE identity_id=? AND peer_id=? AND message_id NOT IN
+      (SELECT message_id FROM telegram_turns WHERE identity_id=? AND peer_id=? ORDER BY updated_at DESC, message_id DESC LIMIT 100)`)
+      .run(identityId, peerId, identityId, peerId);
   }
 
   private ensureDir() {
