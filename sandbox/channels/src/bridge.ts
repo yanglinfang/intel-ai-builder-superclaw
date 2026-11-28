@@ -1,3 +1,6 @@
+import { randomInt, randomBytes } from "node:crypto";
+import { TelegramPreview } from "./telegram-preview.js";
+import { newUserMessageID, TelegramRunCancelled, type TelegramInput, type TelegramTurn } from "./telegram-turns.js";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { isAbsolute, join, resolve } from "node:path";
@@ -31,7 +34,7 @@ import { SendApprovalHold } from "./send-approvals.js";
 import { getUserModel } from "./model-preferences.js";
 import type { RunState } from "./run-state.js";
 import { createRunStatus } from "./run-status.js";
-import { createClient, getPromptErrorDetails, isMissingSessionPromptError } from "./opencode.js";
+import { buildPermissionRules, createClient, getPromptErrorDetails, isMissingSessionPromptError } from "./opencode.js";
 import {
   McpToolGateError,
   MCP_TOOL_GATE_ERROR_MESSAGE,
@@ -111,6 +114,8 @@ type InboundMessage = {
   text: string;
   parts?: InboundMessagePart[];
   raw: unknown;
+  telegram?: TelegramInput;
+  telegramReplay?: boolean;
   fromMe?: boolean;
 };
 
@@ -867,6 +872,10 @@ export async function startBridge(config: Config, logger: Logger, reporter?: Bri
     defaultDirectory,
   });
 
+  const telegramEpochs = new Map<string, number>();
+  const telegramControlLocks = new Set<string>();
+  const telegramKey = (identity: string, peer: string) => JSON.stringify([identity, peer]);
+
   async function handleInbound(message: InboundMessage) {
     const adapter = adapters.get(adapterKey(message.channel, message.identityId));
     if (!adapter) return;
@@ -932,6 +941,106 @@ export async function startBridge(config: Config, logger: Logger, reporter?: Bri
       session = store.getSession(inbound.channel, inbound.identityId, peerKey);
     }
 
+    const tg = inbound.channel === "telegram" ? inbound.telegram : undefined;
+    const tgKey = telegramKey(inbound.identityId, peerKey);
+    const epoch = telegramEpochs.get(tgKey) ?? 0;
+    if (tg && tg.kind !== "message" && !tg.privateChat) return;
+    if (tg?.privateChat && tg.senderId !== peerKey) return;
+    const control = tg?.kind !== "message" && tg ? tg.kind
+      : inbound.channel === "telegram" && /^\/(stop|retry)(?:@[A-Za-z0-9_]+)?$/i.test(trimmedText)
+        ? trimmedText.slice(1).split("@")[0].toLowerCase() : undefined;
+    if (control && tg?.privateChat) {
+      const notice = (text: string) => sendText(inbound.channel, inbound.identityId, peerKey, text, { kind: "system" });
+      const source = store.getTelegramTurn(inbound.identityId, peerKey,
+        tg.kind === "message" ? undefined : tg.messageId);
+      if (control !== "stop" && (!source || source.senderId !== tg.senderId ||
+          source.sessionID !== session?.session_id || source.directory !== session?.directory)) {
+        await notice("That turn is no longer in the active session (or predates edit tracking). Send a new message instead.");
+        return;
+      }
+      if (tg.kind !== "message" && tg.kind !== "edit" && (!source || tg.controlToken !==
+          (control === "apply-edit" ? source.pendingEditToken : source.controlToken))) {
+        await notice("That control has expired. Use the latest buttons or /stop /retry."); return;
+      }
+      if (control === "edit") {
+        if (!source!.replayable || inbound.parts?.some(p => p.type !== "text")) {
+          await notice("Editing attachments is not supported yet. Please send the updated attachment as a new message.");
+          return;
+        }
+        if (inbound.text === source!.text || inbound.text === source!.pendingEdit) return;
+        if (tg.editDate && source!.editDate && tg.editDate < source!.editDate) return;
+        source!.editDate = tg.editDate;
+        source!.pendingEdit = inbound.text;
+        source!.pendingEditToken = randomBytes(8).toString("hex");
+        store.saveTelegramTurn(inbound.identityId, peerKey, source!);
+        if (adapter.telegramControls) await adapter.telegramControls(peerKey,
+          `Edit received: ${inbound.text.slice(0, 240)}\nApply it in a new branch? Actions may rerun; previous file/browser changes are not undone.`,
+          source!.messageId, "apply-edit", undefined, source!.pendingEditToken);
+        else await notice("Edit saved. Use /retry to retry the original prompt; edit buttons require the Telegram adapter.");
+        return;
+      }
+      if (telegramControlLocks.has(tgKey)) { await notice("A conversation control is already in progress."); return; }
+      telegramControlLocks.add(tgKey);
+      try {
+        if (control === "stop" && tg.kind !== "message" &&
+            ![...activeRuns.values()].some(r => r.channel === "telegram" && r.identityId === inbound.identityId &&
+              r.peerId === peerKey && r.telegramTurnId === tg.messageId)) {
+          await notice("That run is no longer active."); return;
+        }
+        const nextText = control === "apply-edit" ? source?.pendingEdit : source?.text;
+        if (control !== "stop" && (!source?.replayable || !nextText || !source.userMessageID)) {
+          await notice("This turn cannot be retried yet. Wait until it has started, or send a new message."); return;
+        }
+        const scoped = resolveScopedDirectory(session?.directory ?? "");
+        if (!session?.session_id || !scoped.ok) { await notice("No active workspace session."); return; }
+        telegramEpochs.set(tgKey, epoch + 1); // Invalidate queued turns as well as the active run.
+        const runs = [...activeRuns.values()].filter(r => r.channel === "telegram" &&
+          r.identityId === inbound.identityId && r.peerId === peerKey);
+        for (const run of runs) {
+          run.cancelled = true;
+          await getClient(run.directory).session.abort({ sessionID: run.sessionID });
+        }
+        const waitAbort = new AbortController();
+        try {
+          await Promise.race([
+            drainSessionQueue(keyForSession(scoped.directory, session.session_id)),
+            delay(15000, undefined, { signal: waitAbort.signal }).then(() => { throw new Error("Session did not stop within 15 seconds"); }),
+          ]);
+        } finally { waitAbort.abort(); }
+        if (control === "stop") {
+          await notice("Stopped this conversation's active/queued requests. Actions already completed are not undone."); return;
+        }
+        const client = getClient(scoped.directory);
+        // OpenCode forks all history if the boundary is missing: verify it first.
+        const history = await client.session.messages({ sessionID: source!.sessionID }) as unknown as Array<{ info: { id: string; role: string } }>;
+        if (!history.some(m => m.info.id === source!.userMessageID && m.info.role === "user")) {
+          await notice("The original turn is no longer available. No retry was started."); return;
+        }
+        const fork = await client.session.fork({ sessionID: source!.sessionID, messageID: source!.userMessageID }) as unknown as { id: string };
+        const mode = parsePermissionMode(session.permission_mode) ?? config.permissionMode;
+        await client.session.update({ sessionID: fork.id, permission: buildPermissionRules(mode) });
+        routerManagedSessions.add(fork.id);
+        sessionPermissionModes.set(fork.id, mode);
+        store.upsertSession("telegram", inbound.identityId, peerKey, fork.id, scoped.directory, mode);
+        await notice("Continuing from that prompt in a new branch. Original history is preserved; prior actions are not undone.");
+        await handleInbound({ ...inbound, text: nextText!, parts: [{ type: "text", text: nextText! }],
+          telegram: { ...tg, kind: "message", messageId: source!.messageId }, telegramReplay: true });
+      } catch (error) {
+        logger.warn({ error }, "telegram conversation control failed");
+        await notice("The conversation control could not finish. No automatic retry was submitted; check the desktop session before retrying.");
+      } finally { telegramControlLocks.delete(tgKey); }
+      return;
+    }
+    if (control) {
+      await sendText(inbound.channel, inbound.identityId, peerKey, "Conversation controls are available in private chats only.", { kind: "system" });
+      return;
+    }
+
+    if (tg?.privateChat && telegramControlLocks.has(tgKey) && !inbound.telegramReplay) {
+      await sendText(inbound.channel, inbound.identityId, peerKey,
+        "A conversation change is in progress. Please resend this message once it finishes.", { kind: "system" });
+      return;
+    }
     // Handle bot commands
     if (trimmedText.startsWith("/")) {
       const commandHandled = await handleCommand(
@@ -1126,7 +1235,22 @@ export async function startBridge(config: Config, logger: Logger, reporter?: Bri
       "session resolved",
     );
 
+    let telegramTurn: TelegramTurn | undefined;
+    if (tg?.privateChat) {
+      const old = store.getTelegramTurn(inbound.identityId, peerKey, tg.messageId);
+      if (old && !inbound.telegramReplay) return;
+      telegramTurn = { messageId: tg.messageId, senderId: tg.senderId, text: inbound.text,
+        sessionID, directory: boundDirectory, state: "queued", controlToken: randomBytes(8).toString("hex"),
+        replayable: !inbound.parts?.some(p => p.type !== "text") };
+      store.saveTelegramTurn(inbound.identityId, peerKey, telegramTurn);
+    }
     enqueue(key, async () => {
+      if (tg?.privateChat && (telegramEpochs.get(tgKey) ?? 0) !== epoch) {
+        if (telegramTurn) { telegramTurn.state = "stopped"; store.saveTelegramTurn(inbound.identityId, peerKey, telegramTurn); }
+        return;
+      }
+      let telegramControlId: number | undefined;
+      let telegramFailed = false;
       const runState: RunState = {
         key,
         directory: boundDirectory,
@@ -1145,6 +1269,22 @@ export async function startBridge(config: Config, logger: Logger, reporter?: Bri
             return Boolean(peer.threadTs);
           })(),
       };
+      runState.telegramTurnId = telegramTurn?.messageId;
+      const saveTurn = () => {
+        if (!telegramTurn) return;
+        const saved = store.getTelegramTurn(inbound.identityId, peerKey, telegramTurn.messageId);
+        if (saved?.pendingEdit) {
+          telegramTurn.pendingEdit = saved.pendingEdit;
+          telegramTurn.pendingEditToken = saved.pendingEditToken;
+          telegramTurn.editDate = saved.editDate;
+        }
+        store.saveTelegramTurn(inbound.identityId, peerKey, telegramTurn);
+      };
+      if (tg?.privateChat && adapter.sendDraft) {
+        const draftId = randomInt(1, 2147483647);
+        runState.preview = new TelegramPreview(() => runState.sessionID, () => runState.telegramUserMessageID,
+          text => adapter.sendDraft!(peerKey, draftId, text));
+      }
       activeRuns.set(key, runState);
       reportThinking(runState);
       startTyping(runState);
@@ -1195,6 +1335,7 @@ export async function startBridge(config: Config, logger: Logger, reporter?: Bri
         model?: ModelRef;
         agent?: string;
       }): Promise<{ parts?: PromptPart[] }> => {
+        if (runState.cancelled) throw new TelegramRunCancelled();
         const client = getClient(boundDirectory);
         const tools = await resolveChannelMcpToolGate({
           workspaceRoot,
@@ -1202,18 +1343,34 @@ export async function startBridge(config: Config, logger: Logger, reporter?: Bri
           client,
           files: engineWorkspaceFiles(client, workspaceRoot),
         });
-        return (await client.session.prompt({
+        if (runState.cancelled) throw new TelegramRunCancelled();
+        const messageID = telegramTurn ? newUserMessageID() : undefined;
+        if (messageID) {
+          runState.telegramUserMessageID = messageID;
+          if (!telegramTurn!.userMessageID) telegramTurn!.userMessageID = messageID;
+          telegramTurn!.sessionID = input.sessionID;
+          telegramTurn!.state = "running";
+          saveTurn();
+        }
+        const response = (await client.session.prompt({
           sessionID: input.sessionID,
+          ...(messageID ? { messageID } : {}),
           ...(input.system ? { system: input.system } : {}),
           parts: input.parts,
           ...(input.model ? { model: input.model } : {}),
           ...(input.agent ? { agent: input.agent } : {}),
           ...(tools ? { tools } : {}),
         })) as { parts?: PromptPart[] };
+        if (runState.cancelled) throw new TelegramRunCancelled();
+        return response;
       };
 
       try {
         await beginStatus(runState, "🤔 Working on it…");
+        if (telegramTurn && adapter.telegramControls) {
+          try { telegramControlId = await adapter.telegramControls(peerKey, "Working…", telegramTurn.messageId, "stop", undefined, telegramTurn.controlToken); }
+          catch (error) { logger.warn({ error }, "telegram controls unavailable"); }
+        }
 
         const effectiveModel = getUserModel(inbound.channel, inbound.identityId, peerKey, config.model);
             const messagingAgent = await messagingAgentConfig.load();
@@ -1390,6 +1547,7 @@ export async function startBridge(config: Config, logger: Logger, reporter?: Bri
             permissionMode: desiredPermissionMode,
           });
           runState.sessionID = currentSessionID;
+          if (telegramTurn) telegramTurn.userMessageID = undefined;
           logger.warn(
             { previousSessionID, sessionID: currentSessionID, reason },
             "recreated session for prompt retry",
@@ -1464,6 +1622,8 @@ export async function startBridge(config: Config, logger: Logger, reporter?: Bri
         }
 
         if (reply) {
+          await runState.preview?.finish();
+          if (runState.cancelled) throw new TelegramRunCancelled();
           logger.debug({ sessionID: currentSessionID, replyLength: reply.length }, "reply built");
           const sanitizedReply = stripModelPrefix(reply);
           const sessionModel = sessionModels.get(key);
@@ -1552,6 +1712,9 @@ export async function startBridge(config: Config, logger: Logger, reporter?: Bri
           }
         }
       } catch (error) {
+        telegramFailed = true;
+        await runState.preview?.finish();
+        if (runState.cancelled || error instanceof TelegramRunCancelled) return;
         // Checked first so a policy/config/permission-resolution failure can
         // never be mistaken for a timeout or a missing-session prompt error:
         // both of those trigger retries that would resend a prompt whose MCP
@@ -1680,6 +1843,16 @@ export async function startBridge(config: Config, logger: Logger, reporter?: Bri
           });
         }
        } finally {
+         await runState.preview?.finish();
+         if (telegramTurn) {
+           telegramTurn.state = runState.cancelled ? "stopped" : "complete";
+           saveTurn();
+           if (adapter.telegramControls) {
+             try { await adapter.telegramControls(peerKey, runState.cancelled ? "Stopped. Completed actions are not undone." : telegramFailed ? "Could not complete this request. Retry may repeat prior actions." : "Finished.",
+               telegramTurn.messageId, "retry", telegramControlId, telegramTurn.controlToken); }
+             catch (error) { logger.warn({ error }, "telegram final controls unavailable"); }
+           }
+         }
          runState.completed = true;
          stopTyping(key);
         reportDone(runState);
@@ -1839,6 +2012,7 @@ export async function startBridge(config: Config, logger: Logger, reporter?: Bri
         abort.abort();
       }
       eventSubscriptions.clear();
+      for (const run of activeRuns.values()) await run.preview?.finish();
       for (const timer of typingLoops.values()) {
         clearInterval(timer);
       }
@@ -1857,6 +2031,7 @@ export async function startBridge(config: Config, logger: Logger, reporter?: Bri
       parts?: InboundMessagePart[];
       raw?: unknown;
       fromMe?: boolean;
+      telegram?: TelegramInput;
     }) {
       const identityId = (message.identityId ?? "default").trim() || "default";
       await handleInbound({
@@ -1866,6 +2041,7 @@ export async function startBridge(config: Config, logger: Logger, reporter?: Bri
         text: message.text ?? "",
         ...(Array.isArray(message.parts) ? { parts: message.parts } : {}),
         raw: message.raw ?? null,
+        ...(message.telegram ? { telegram: message.telegram } : {}),
         fromMe: message.fromMe,
       });
 

@@ -192,6 +192,10 @@ export const createEventSubscriber = (deps: EventStreamDeps) => (directory: stri
     for await (const raw of subscription.stream) {
       const event = normalizeEvent(raw as Parameters<typeof normalizeEvent>[0]);
       if (!event) continue;
+      // Preview filtering itself verifies session, assistant role, parent turn and text parts.
+      for (const run of activeRuns.values()) {
+        if (run.directory === resolved && !run.cancelled && !run.completed) run.preview?.event(event);
+      }
       const properties =
         event.properties && typeof event.properties === "object" ? (event.properties as Record<string, unknown>) : null;
 
