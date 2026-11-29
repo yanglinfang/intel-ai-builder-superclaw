@@ -4,7 +4,7 @@ import type { Plugin } from "@opencode-ai/plugin"
  * Projects Delete Guard
  *
  * Intercepts destructive file operations (rm, rmdir, unlink, shred,
- * truncate --size 0) targeting /workspace/ and forces user approval via the
+ * truncate --size 0) targeting the configured workspace and forces user approval via the
  * permission dialog. Non-destructive operations (read, write, edit) pass
  * through without interruption.
  *
@@ -30,6 +30,22 @@ const PROJECTS_PATH_PATTERNS = [
   /(?:^|[\s"'`])\/config(?=\/|$|[\s"'`])/,
   /(?:^|[\s"'`])\/data(?=\/|$|[\s"'`])/,
 ]
+
+// Match the same native workspace configuration used by the workspace plugins.
+// Read per invocation: plugin modules can be shared by multiple instances/tests.
+function nativeWorkspaceRoot(): string | null {
+  const root = process.env.SUPERCLAW_PATH?.trim() || process.env.OPENCODE_DIRECTORY?.trim()
+  if (!root || !/^[A-Za-z]:[\\/]/.test(root)) return null
+  return root.replace(/\\/g, "/").replace(/\/+$/, "")
+}
+
+function protectedPathPatterns(nativeRoot: string | null): RegExp[] {
+  if (!nativeRoot) return PROJECTS_PATH_PATTERNS
+  const escaped = nativeRoot.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+  return [...PROJECTS_PATH_PATTERNS,
+    new RegExp("(?:^|[\\s\\\"'`])" + escaped + "(?=/|$|[\\s\\\"'`])", "i"),
+  ]
+}
 
 const DESTRUCTIVE_COMMAND_NAMES = new Set(["rm", "rmdir", "unlink", "shred", "truncate"])
 
@@ -187,14 +203,14 @@ function splitShellSegments(command: string): SegmentInfo[] {
   return segments
 }
 
-function segmentCdTarget(segment: string): "projects" | "other" | null {
+function segmentCdTarget(segment: string, patterns: RegExp[]): "projects" | "other" | null {
   const cmd = getEffectiveCommand(segment)
   if (cmd !== "cd" && cmd !== "pushd") return null
-  if (PROJECTS_PATH_PATTERNS.some((p) => p.test(segment))) return "projects"
+  if (patterns.some((p) => p.test(segment))) return "projects"
   return "other"
 }
 
-function hasOnlyAbsoluteNonProjectsPaths(segment: string): boolean {
+function hasOnlyAbsoluteNonProjectsPaths(segment: string, patterns: RegExp[], native: boolean): boolean {
   const trimmed = segment.trim()
   const tokens = trimmed.match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g)
   if (!tokens) return false
@@ -203,26 +219,36 @@ function hasOnlyAbsoluteNonProjectsPaths(segment: string): boolean {
   const absolutePaths: string[] = []
 
   for (const raw of tokens) {
-    const normalized = normalizeToken(raw)
+    // Backslashes are Windows separators here, not shell escapes. Leave the
+    // existing POSIX token treatment unchanged in container mode.
+    const normalized = normalizeToken(native ? raw.replace(/\\/g, "/") : raw)
     if (normalized === cmd) continue
     if (normalized.startsWith("-")) continue
     if (isEnvAssignment(normalized)) continue
     if (COMMAND_PREFIXES.has(normalized)) continue
-    if (normalized.startsWith("/")) {
+    if (normalized.startsWith("/") || (native && /^[A-Za-z]:\//.test(normalized))) {
       absolutePaths.push(normalized)
+    } else if (native) {
+      // Every operand must be absolute: an unrelated absolute path must not
+      // hide a relative workspace operand in the same command.
+      return false
     }
   }
 
   if (absolutePaths.length === 0) return false
   return absolutePaths.every(
-    (p) => !PROJECTS_PATH_PATTERNS.some((pat) => pat.test(p))
+    (p) => !patterns.some((pat) => pat.test(p))
   )
 }
 
 function isDestructiveProjectsCommand(command: string): boolean {
+  const nativeRoot = nativeWorkspaceRoot()
+  const patterns = protectedPathPatterns(nativeRoot)
+  const native = nativeRoot !== null
   const segments = splitShellSegments(command)
 
-  let inProjectsContext = false
+  // Native bash starts in the workspace (including workspace subdirectories).
+  let inProjectsContext = native
   let pipelineHasProjectsPath = false
 
   for (let i = 0; i < segments.length; i++) {
@@ -232,12 +258,12 @@ function isDestructiveProjectsCommand(command: string): boolean {
       pipelineHasProjectsPath = false
     }
 
-    const hasProjectsPath = PROJECTS_PATH_PATTERNS.some((p) => p.test(segment))
+    const hasProjectsPath = patterns.some((p) => p.test(native ? segment.replace(/\\/g, "/") : segment))
     const hasDestructive = segmentHasDestructiveCommand(segment)
 
     if (hasProjectsPath && hasDestructive) return true
 
-    if (inProjectsContext && hasDestructive && !hasOnlyAbsoluteNonProjectsPaths(segment)) {
+    if (inProjectsContext && hasDestructive && !hasOnlyAbsoluteNonProjectsPaths(segment, patterns, native)) {
       return true
     }
 
@@ -246,9 +272,12 @@ function isDestructiveProjectsCommand(command: string): boolean {
     }
 
     if (hasProjectsPath) pipelineHasProjectsPath = true
-    const cdTarget = segmentCdTarget(segment)
+    const cdTarget = segmentCdTarget(native ? segment.replace(/\\/g, "/") : segment, patterns)
     if (cdTarget === "projects") inProjectsContext = true
-    else if (cdTarget === "other") inProjectsContext = false
+    // Native relative operands remain protected after cd/pushd too: this
+    // recognizer cannot prove the shell's eventual cwd (failed cd, pipes, etc.).
+    // Explicit absolute paths outside protected roots still pass above.
+    else if (cdTarget === "other" && !native) inProjectsContext = false
   }
 
   return false
@@ -259,7 +288,7 @@ export const ProjectsDeleteGuard: Plugin = async ({ client }) => {
     body: {
       service: "projects-delete-guard",
       level: "info",
-      message: "Plugin initialized — guarding /workspace against destructive ops",
+      message: "Plugin initialized — guarding the workspace and protected directories against destructive ops",
       extra: {},
     },
   })
@@ -289,7 +318,7 @@ export const ProjectsDeleteGuard: Plugin = async ({ client }) => {
       if (isDestructiveProjectsCommand(command)) {
         // Throw so the bash tool surfaces a real error to the model to stop it from retrying the same destructive command shape.
         throw new Error(
-            "DENIED by projects-delete-guard: you are not allowed to delete files under /workspace, /config, or /data. " +
+            "DENIED by projects-delete-guard: you are not allowed to delete files under the workspace, /config, or /data. " +
               "Skip this delete step and continue. Do not retry, run another delete command, or attempt to bypass this guard."
         )
       }
