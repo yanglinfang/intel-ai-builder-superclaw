@@ -252,12 +252,16 @@ already in the outbox; a workspace path is refused with "File not sent: only fil
 delivery outbox can be sent." Only openwork-server's `POST /workspace/:id/opencode-router/send`
 with `file` stages a file. Without an outbox (development), `FILE:` replies send workspace files.
 
+## Incoming attachments
+
+Incoming files are validated against the sending channel, identity, and peer inbox partition. In the Windows-native layout, the channel tier does not open the workspace. It issues a five-minute, session-bound transfer nonce; the `02_channel_attachments.ts` runtime plugin redeems it through authenticated `POST /attachments/claim`, copies the granted files from the read-only inbox into a fresh `channel-uploads-*` folder in the receiving workspace, and rewrites the prompt before inference. Existing workspace guards remain unchanged. Invalid grants, workspace mismatches, and links fail closed. The three Product Profiles must ship this plugin alongside the updated router. Without the isolated scoped-token layout, the router stages the files directly.
+
 ## Health server
 
 | Route | Auth |
 |---|---|
 | `GET /`, `GET /health` | none |
-| `GET /bindings`, `GET /identities/telegram`, `GET /identities/slack`, `POST /send` | control or scoped token |
+| `GET /bindings`, `GET /identities/telegram`, `GET /identities/slack`, `POST /send`, `POST /attachments/claim` | control or scoped token |
 | `POST /bindings`, `POST /identities/telegram`, `DELETE /identities/telegram/:id`, `POST /identities/slack`, `POST /identities/slack/verify`, `DELETE /identities/slack/:id`, `GET\|POST /config/groups`, `GET\|POST /slack/senders`, `POST /config/telegram-token`, `POST /config/slack-tokens` (legacy aliases) | control token |
 | `GET /v1/admin/approvals`, `POST /v1/admin/grants`, `POST /v1/admin/decisions` | admin secret from the `approval` section of `opencode-router.json` |
 

@@ -50,6 +50,7 @@ export const ROUTER_APPROVAL_RULES = {
   digest_input_keys: ["channel", "conversation_id"],
   scoped_routes: [
     { method: "GET", path: "/bindings" },
+    { method: "POST", path: "/attachments/claim" },
     { method: "GET", path: "/identities/slack" },
     { method: "GET", path: "/identities/telegram" },
     { method: "POST", path: "/send" },

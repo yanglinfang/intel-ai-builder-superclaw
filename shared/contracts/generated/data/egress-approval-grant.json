@@ -168,6 +168,10 @@
         "path": "/bindings"
       },
       {
+        "method": "POST",
+        "path": "/attachments/claim"
+      },
+      {
         "method": "GET",
         "path": "/identities/slack"
       },

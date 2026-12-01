@@ -16,6 +16,7 @@ import { classifyIntent } from "./intent-classifier-client.js";
 import { resolveUnderlyingModel } from "./lrm-usage.js";
 import { type InboundMessagePart, type OutboundMessage, type OutboundMessagePart, summarizeInboundPartsForPrompt, summarizeInboundPartsForReporter, textFromInboundParts } from "./media.js";
 import { MediaStore } from "./media-store.js";
+import { stageInboundAttachments, grantInboundAttachments } from "./inbound-workspace.js";
 import { isWithinRoot } from "./workspace-scope.js";
 import { DEFAULT_MESSAGING_AGENT_INSTRUCTIONS, createMessagingAgentConfigLoader, toHealthAgentSnapshot } from "./messaging-agent-config.js";
 import { createOutboundDelivery, type OutboundKind } from "./outbound-delivery.js";
@@ -1373,8 +1374,12 @@ export async function startBridge(config: Config, logger: Logger, reporter?: Bri
         }
 
         const effectiveModel = getUserModel(inbound.channel, inbound.identityId, peerKey, config.model);
-            const messagingAgent = await messagingAgentConfig.load();
-        const attachmentSummary = summarizeInboundPartsForPrompt(inbound.parts);
+        const messagingAgent = await messagingAgentConfig.load();
+        const promptParts = await stageInboundAttachments({
+          parts: inbound.parts, workspace: boundDirectory, mediaDir, deferCopy: Boolean(config.scopedToken),
+          channel: inbound.channel, identityId: inbound.identityId, peerId: inbound.peerId,
+        });
+        const attachmentSummary = summarizeInboundPartsForPrompt(promptParts);
         const userPromptText = incomingText;
 
         // Only the actual user message (+ attachments) becomes the prompt text.
@@ -1559,7 +1564,7 @@ export async function startBridge(config: Config, logger: Logger, reporter?: Bri
           const response = await gatedPrompt({
             sessionID: currentSessionID,
             ...(bridgeSystemPrompt ? { system: bridgeSystemPrompt } : {}),
-            parts: [{ type: "text", text: overrideText ?? promptText }],
+            parts: [{ type: "text", text: config.scopedToken ? [grantInboundAttachments(currentSessionID, boundDirectory, promptParts), overrideText ?? promptText].filter(Boolean).join("\n") : overrideText ?? promptText }],
             ...(resolvedModel ? { model: resolvedModel } : {}),
             ...(effectiveAgent ? { agent: effectiveAgent } : {}),
           });
