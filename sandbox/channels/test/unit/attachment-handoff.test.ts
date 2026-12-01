@@ -63,6 +63,10 @@ test("authenticated HTTP handoff rewrites prompt before model inference", () => 
     expect(output.parts[0].text).not.toContain("transfer nonce");
     expect(await readFile(output.parts[0].text.slice("OCR path=".length),"utf8")).toBe("exact uploaded bytes");
     const wrong=await plugin({directory:mediaDir} as any);
-    await expect(wrong["chat.message"]!({sessionID:"session-a"} as any,{parts:[{type:"text",text:`${marker}\n${source}`}]} as any)).rejects.toThrow("workspace mismatch");
+    const failed:any = {parts:[{type:"text",text:`${marker}\n${source}`} ]};
+    await expect(wrong["chat.message"]!({sessionID:"session-a"} as any,failed)).rejects.toThrow("workspace mismatch");
+    expect(failed.parts[0].text).toContain("transfer failed");
+    expect(failed.parts[0].text).not.toContain(source);
+    expect(failed.parts[0].text).not.toContain(nonce(marker));
   } finally { stop(); for(const [k,v] of Object.entries(env)) {if(v===undefined) delete process.env[k];else process.env[k]=v;} }
 }));

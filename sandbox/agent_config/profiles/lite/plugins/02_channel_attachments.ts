@@ -15,8 +15,9 @@ async function copyGrantedAttachments(workspace: string, inbox: string, paths: s
   if ((await lstat(workspace)).isSymbolicLink()) throw new Error("Attachment workspace is a link");
   const root = await realpath(workspace);
   const sourceRoot = resolve(inbox);
-  // Never follow junctions, including any component between the trusted tier data root and inbox.
-  for (const path of [dirname(sourceRoot), sourceRoot]) {
+  // The broker owns the inbox root and its parents. The file-tool tier may traverse
+  // the channel parent but cannot stat it. Validate the inbox and every descendant.
+  for (const path of [sourceRoot]) {
     if ((await lstat(path)).isSymbolicLink()) throw new Error("Attachment inbox is a link");
   }
   const validated: string[] = [];
@@ -50,6 +51,10 @@ export const ChannelAttachments: Plugin = async ({ directory }) => ({
       if (part.type !== "text") continue;
       const match = marker.exec(part.text);
       if (!match) continue;
+      const originalText = part.text;
+      // OpenCode logs chat.message hook errors and continues inference. Remove the
+      // capability and inaccessible paths before any operation that can fail.
+      part.text = "The attached file could not be transferred into this workspace. Tell the user the attachment transfer failed and ask them to resend it. Do not claim to have read the file or try other paths.";
       const port = process.env.OPENCODE_ROUTER_HEALTH_PORT;
       if (!port || !/^\d+$/.test(port)) throw new Error("Channel transfer service unavailable");
       const response = await fetch(`http://127.0.0.1:${port}/attachments/claim`, {
@@ -63,7 +68,7 @@ export const ChannelAttachments: Plugin = async ({ directory }) => ({
       const data = process.env.XDG_DATA_HOME;
       if (!data || basename(data).toLowerCase() !== "file_tool") throw new Error("Native attachment inbox unavailable");
       const mapping = await copyGrantedAttachments(directory, join(dirname(data), "channel", "inbox"), grant.paths);
-      let text = part.text.slice(match[0].length);
+      let text = originalText.slice(match[0].length);
       for (const [source, target] of Object.entries(mapping)) text = text.split(source).join(target);
       part.text = text;
     }
