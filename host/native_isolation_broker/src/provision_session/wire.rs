@@ -64,9 +64,8 @@ pub const MAX_PROVISION_FRAME_BYTES: usize =
 pub const MAX_WFP_PLAN_BYTES: usize = 256 * 1024;
 
 /// Bound on how many frames one connection may carry, so a peer cannot grow the replay set without
-/// limit. The whole conversation is one frame in each direction; anything near this bound is already a
-/// violation.
-pub const MAX_FRAMES_PER_CONNECTION: usize = 4;
+/// limit. Initial provision, WFP and retain negotiation allow 32 further repair exchanges.
+pub const MAX_FRAMES_PER_CONNECTION: usize = 35; // provision + WFP + retain + 32 repairs
 
 /// Which peer is allowed to send a frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -222,6 +221,12 @@ impl WfpInstallRefusal {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ProvisionFrame {
+    /// Opt in to a fixed, non-renewable lease on the already authenticated pipe.
+    Retain {},
+    /// The broker accepted a 15-minute lease, limited to the original plan.
+    Retained {},
+    /// Revalidate and reapply the original plan. Carries no new paths or permissions.
+    Repair {},
     /// Record this path set as the owner's authorization and converge this plan onto it.
     ///
     /// Both are carried as objects rather than encoded strings so the elevated side validates the same
@@ -251,8 +256,11 @@ pub enum ProvisionFrame {
 impl ProvisionFrame {
     pub const fn direction(&self) -> Direction {
         match self {
-            Self::Provision { .. } | Self::WfpPlan { .. } => Direction::ToBroker,
-            Self::Applied { .. }
+            Self::Provision { .. } | Self::WfpPlan { .. } | Self::Retain {} | Self::Repair {} => {
+                Direction::ToBroker
+            }
+            Self::Retained {}
+            | Self::Applied { .. }
             | Self::Refused { .. }
             | Self::WfpInstalled { .. }
             | Self::WfpRefused { .. } => Direction::ToOwner,

@@ -51,13 +51,16 @@ _ENVELOPE_OVERHEAD_BUDGET = 32 * 1024
 MAX_PROVISION_FRAME_BYTES = (
     MAX_PATH_SET_BYTES + MAX_ACL_PLAN_BYTES + _ENVELOPE_OVERHEAD_BUDGET
 )
-MAX_FRAMES_PER_CONNECTION = 4
+MAX_FRAMES_PER_CONNECTION = 35  # provision, WFP, retain, and at most 32 repairs
 
 TO_BROKER = "to_broker"
 TO_OWNER = "to_owner"
 
 _ENVELOPE_MEMBERS = frozenset({"version", "owner_sid", "nonce", "frame", "mac"})
 _FRAME_MEMBERS: dict[str, frozenset[str]] = {
+    "retain": frozenset({"op"}),
+    "retained": frozenset({"op"}),
+    "repair": frozenset({"op"}),
     "provision": frozenset({"op", "path_set", "acl_plan"}),
     "applied": frozenset({"op", "path_set_digest", "acl_plan_digest", "observation"}),
     "refused": frozenset({"op", "reason"}),
@@ -66,6 +69,9 @@ _FRAME_MEMBERS: dict[str, frozenset[str]] = {
     "wfp_refused": frozenset({"op", "reason"}),
 }
 _FRAME_DIRECTIONS = {
+    "retain": TO_BROKER,
+    "retained": TO_OWNER,
+    "repair": TO_BROKER,
     "provision": TO_BROKER,
     "applied": TO_OWNER,
     "refused": TO_OWNER,
