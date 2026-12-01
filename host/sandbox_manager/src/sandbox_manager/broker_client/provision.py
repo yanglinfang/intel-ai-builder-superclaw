@@ -12,6 +12,7 @@ A marker only answers "does the elevated broker have to be asked again", which i
 from __future__ import annotations
 
 import os
+from contextlib import ExitStack
 import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -28,7 +29,7 @@ from .elevate import (
     launch_broker_provision_session,
     run_broker_provision_elevated,
 )
-from . import egress_wfp
+from . import egress_wfp, provision_lease
 from .egress_wfp import desired_plan_digest, install_in_session, record_outcome as record_wfp_outcome
 from .cache_quarantine import quarantine_disposable_caches
 from .elevation_log import SESSION_ELEVATION_OPS, ElevationLog
@@ -670,15 +671,37 @@ def _run_provision_session(
     *,
     operation: SessionOperation = PROVISION_SESSION,
 ) -> dict[str, object]:
-    """One provision exchange, from pipe creation to the receipt, and nothing reusable afterwards.
+    """Provision once, then reuse that exact plan for a bounded same-process repair lease.
 
-    The pipe is created before the broker is launched, so there is no window in which the name exists
-    unclaimed, and it is closed on the way out either way: this pipe serves one elevated broker, once.
+    The original pipe and elevated process stay pinned. No endpoint, token or approval is persisted.
+    A changed plan closes the lease; explicit identity provisioning always needs fresh elevation.
     """
-    with ElevationLog(SESSION_ELEVATION_OPS[operation]) as elevation:
-        return _provision_session(
-            broker_path, owner_sid, path_set, acl_plan, elevation, operation
-        )
+    lease_key = (
+        str(broker_path.resolve()), owner_sid, normalized_digest(path_set),
+        normalized_digest(acl_plan),
+    )
+    with provision_lease.LOCK:
+        if operation == PROVISION_IDENTITIES_AND_SESSION:
+            provision_lease.close()
+        lease = provision_lease.take(lease_key)
+        if lease is not None:
+            try:
+                receipt = _exchange(
+                    lease.pipe, lease.broker, lease.session, path_set, acl_plan,
+                    _FRAME_TIMEOUT_SECONDS + _TIER_IDENTITY_TIMEOUT_SECONDS,
+                    repair=True,
+                )
+                logger.info("native-provision: phase=lease event=reused")
+                return receipt
+            except (BrokerClientRefusal, ProvisionWireError, OSError):
+                provision_lease.close()
+                # A refused repair is not permission to launch another elevated process silently.
+                raise
+        with ElevationLog(SESSION_ELEVATION_OPS[operation]) as elevation:
+            return _provision_session(
+                broker_path, owner_sid, path_set, acl_plan, elevation, operation,
+                lease_key=lease_key,
+            )
 
 
 def _provision_session(
@@ -688,6 +711,7 @@ def _provision_session(
     acl_plan: dict[str, object],
     elevation: ElevationLog,
     operation: SessionOperation,
+    *, lease_key: tuple[str, ...] | None = None,
 ) -> dict[str, object]:
     """The exchange :func:`_run_provision_session` describes, telling ``elevation`` when it prompts."""
     key = new_auth_key()
@@ -700,7 +724,8 @@ def _provision_session(
     receipt_timeout = _FRAME_TIMEOUT_SECONDS + _TIER_IDENTITY_TIMEOUT_SECONDS
     logger.info("native-provision: phase=session event=begin")
     try:
-        with ProvisionPipeServer(pipe_id, owner_sid) as pipe:
+        with ExitStack() as resources:
+            pipe = resources.enter_context(ProvisionPipeServer(pipe_id, owner_sid))
             try:
                 logger.info("native-provision: phase=elevation event=begin")
                 elevation.begin()
@@ -722,13 +747,27 @@ def _provision_session(
                 ) from exc
             elevation.consented()
             logger.info("native-provision: phase=elevation event=started")
-            with broker:
-                receipt = _exchange(
-                    pipe, broker, session, path_set, acl_plan, receipt_timeout
-                )
-                # Same pipe, same elevated process, no second prompt: the broker takes the WFP plan after
-                # the ACL receipt. Nothing it reports here can fail the provision.
-                install_in_session(pipe, session, owner_sid, now=time.monotonic)
+            resources.enter_context(broker)
+            receipt = _exchange(
+                pipe, broker, session, path_set, acl_plan, receipt_timeout
+            )
+            # Same pipe, same elevated process, no second prompt: the broker takes the WFP plan after
+            # the ACL receipt. Nothing it reports here can fail the provision.
+            outcome = install_in_session(pipe, session, owner_sid, now=time.monotonic)
+            if lease_key is not None and outcome.status == "installed":
+                # Old brokers close after WFP. Negotiation failure keeps the successful receipt.
+                try:
+                    started = time.monotonic()
+                    pipe.send(session.seal({"op": "retain"}), started + _FRAME_TIMEOUT_SECONDS)
+                    body = pipe.receive(started + _FRAME_TIMEOUT_SECONDS)
+                    if body is not None and session.open(body, TO_OWNER) == {"op": "retained"}:
+                        provision_lease.keep(provision_lease.Lease(
+                            lease_key, pipe, broker, session, resources.pop_all(),
+                            started + provision_lease.LEASE_SECONDS,
+                        ))
+                        logger.info("native-provision: phase=lease event=retained ttl_s=900")
+                except (ProvisionWireError, OSError):
+                    logger.info("native-provision: phase=lease event=unavailable")
             logger.info("native-provision: phase=session event=completed")
             return receipt
     except ProvisionWireError as exc:
@@ -756,18 +795,20 @@ def _exchange(
     path_set: dict[str, object],
     acl_plan: dict[str, object],
     receipt_timeout: float,
+    *, repair: bool = False,
 ) -> dict[str, object]:
     """Sends one request, reads one answer, and refuses everything else."""
     logger.info("native-provision: phase=connect event=begin timeout_s={}", _CONNECT_TIMEOUT_SECONDS)
     try:
-        pipe.await_client(broker.pid, time.monotonic() + _CONNECT_TIMEOUT_SECONDS)
+        if not repair:
+            pipe.await_client(broker.pid, time.monotonic() + _CONNECT_TIMEOUT_SECONDS)
     except ProvisionPipeTimeout as exc:
         logger.error("native-provision: phase=connect event=timeout")
         raise BrokerClientRefusal.single(
             BrokerRefusalReason.provision_connect_timeout, str(exc)
         ) from exc
     logger.info("native-provision: phase=connect event=end")
-    request = session.seal(provision_frame(path_set, acl_plan))
+    request = session.seal({"op": "repair"} if repair else provision_frame(path_set, acl_plan))
     logger.info("native-provision: phase=exchange event=begin timeout_s={}", receipt_timeout)
     try:
         pipe.send(request, time.monotonic() + _FRAME_TIMEOUT_SECONDS)

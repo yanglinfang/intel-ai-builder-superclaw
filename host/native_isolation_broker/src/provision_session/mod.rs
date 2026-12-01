@@ -1,11 +1,11 @@
-//! The elevated half of provisioning: one connection, one plan, one receipt.
+//! The elevated half of provisioning: one connection and one immutable approved plan.
 //!
 //! # What moved here and why
 //!
 //! Recording a workspace authorization and applying an ACL plan used to happen on the *start* path, from
 //! the catalog, on every launch. That made every start a potential DACL write, which meant every start
 //! needed a privileged component within reach of it. Both operations now happen only here, in a process
-//! that exists for the duration of one provision and then exits.
+//! that can retain its original connection for a bounded repair lease, then exits.
 //!
 //! The consequence for the rest of the product is that starting is a *read-only* check: the launcher proves
 //! a managed root still carries the descriptor with `READ_CONTROL` and, if it does not, says
@@ -53,11 +53,14 @@
 //! # What this process does not do
 //!
 //! It does not launch anything, does not write a marker, and does not decide whether a provision was
-//! needed. The unprivileged `broker_client` decides that from digests it already holds, and writes its own
+//! needed. An optional 15-minute lease permits up to 32 reapplications of the original plan only;
+//! it cannot add paths, change policy, rerun identity provisioning or renew itself. Every repair runs
+//! the same filesystem checks. Pipe disconnect revokes the lease. The unprivileged `broker_client` decides that from digests it already holds, and writes its own
 //! marker into the *owner's* `LOCALAPPDATA` after this process succeeds - which is the only way the marker
 //! can land in the owner's profile when the UAC administrator is a different account. The marker is a hint
 //! about whether to prompt, and nothing reads it as evidence that anything was applied.
 
+mod lease;
 pub mod pipe;
 pub mod wire;
 
@@ -188,7 +191,10 @@ fn serve(
             })?;
             // The ACL receipt stands whatever happens next: a WFP install that fails, or a peer that
             // never asks for one, is reported on the pipe and does not change this session's result.
-            let _ = wfp_exchange(&client, &mut session, &owner, install_wfp);
+            if wfp_exchange(&client, &mut session, &owner, install_wfp).is_ok() {
+                // Optional, bounded reuse. EOF (old clients) and lease failures never undo Applied.
+                let _ = lease::serve(&client, &mut session, &owner, &path_set, &acl_plan);
+            }
             Ok(())
         }
         Err(failure) => {
@@ -240,7 +246,8 @@ fn wfp_reply(
             reason: WfpInstallRefusal::PlanShapeInvalid,
         };
     }
-    let (Ok(bytes), Ok(digest)) = (normalized_payload(wfp_plan), normalized_digest(wfp_plan)) else {
+    let (Ok(bytes), Ok(digest)) = (normalized_payload(wfp_plan), normalized_digest(wfp_plan))
+    else {
         return ProvisionFrame::WfpRefused {
             reason: WfpInstallRefusal::PlanShapeInvalid,
         };

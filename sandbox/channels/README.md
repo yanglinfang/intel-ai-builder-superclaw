@@ -13,6 +13,37 @@ health server on a port from 18848-18851. Sandbox Manager owns its tokens and co
   [`sandbox/server/src/mcp/`](../server/src/mcp/README.md).
 - **Dependencies:** Bun 1.3+, `@opencode-ai/sdk`, `@slack/socket-mode`, `@slack/web-api`, `grammy`.
 
+## Telegram conversation controls
+
+Private chats support these controls after the existing pairing check:
+
+- **Live reply preview:** assistant text streams through Telegram drafts, at most once every
+  1.5 seconds. Reasoning, tool output, and child-session messages are excluded. A normal
+  persistent message delivers the final answer. If drafts are unavailable or rate-limited,
+  the turn continues with its final answer.
+- **Stop:** use the inline Stop button or `/stop` to abort the active request and discard
+  queued requests in that conversation. Completed file, browser, or external actions are
+  not undone.
+- **Edit:** edit a text prompt in Telegram, then confirm **Stop & apply edit in a new branch**.
+  The bridge stops current work and forks immediately before the original prompt. It does
+  not silently rerun an edit. Later conversation history stays in the original branch.
+- **Retry:** use **Retry in a new branch** or `/retry` to replay the original prompt from
+  that same boundary. Actions may run again. The current permission mode is retained.
+
+Controls apply to tracked turns in the currently bound session. Old buttons expire after a
+replay or session reset; edits to attachments are not supported. A queued prompt must start
+before it can be replayed. Turn metadata, including prompt text and pending edits, is stored
+in the router's local SQLite database, retaining the latest 100 turns per bot/chat. Restarting
+preserves that metadata, but does not resume interrupted generation automatically.
+
+Desktop-only approval dialogs, model-selection buttons, and a session browser are not included
+in this iteration. Existing channel permission checks remain in force.
+
+To verify on a phone: ask for a long answer and observe the preview; press Stop; edit a text
+prompt and confirm the branch; then try Retry. Check that old buttons and pre-reset turns do
+not affect the current session. Automated coverage is in
+`test/unit/telegram-experience.test.js`.
+
 ## Run from source
 
 ```powershell
@@ -221,12 +252,16 @@ already in the outbox; a workspace path is refused with "File not sent: only fil
 delivery outbox can be sent." Only openwork-server's `POST /workspace/:id/opencode-router/send`
 with `file` stages a file. Without an outbox (development), `FILE:` replies send workspace files.
 
+## Incoming attachments
+
+Incoming files are validated against the sending channel, identity, and peer inbox partition. In the Windows-native layout, the channel tier does not open the workspace. It issues a five-minute, session-bound transfer nonce; the `02_channel_attachments.ts` runtime plugin redeems it through authenticated `POST /attachments/claim`, copies the granted files from the read-only inbox into a fresh `channel-uploads-*` folder in the receiving workspace, and rewrites the prompt before inference. Existing workspace guards remain unchanged. Invalid grants, workspace mismatches, and links fail closed. The three Product Profiles must ship this plugin alongside the updated router. Without the isolated scoped-token layout, the router stages the files directly.
+
 ## Health server
 
 | Route | Auth |
 |---|---|
 | `GET /`, `GET /health` | none |
-| `GET /bindings`, `GET /identities/telegram`, `GET /identities/slack`, `POST /send` | control or scoped token |
+| `GET /bindings`, `GET /identities/telegram`, `GET /identities/slack`, `POST /send`, `POST /attachments/claim` | control or scoped token |
 | `POST /bindings`, `POST /identities/telegram`, `DELETE /identities/telegram/:id`, `POST /identities/slack`, `POST /identities/slack/verify`, `DELETE /identities/slack/:id`, `GET\|POST /config/groups`, `GET\|POST /slack/senders`, `POST /config/telegram-token`, `POST /config/slack-tokens` (legacy aliases) | control token |
 | `GET /v1/admin/approvals`, `POST /v1/admin/grants`, `POST /v1/admin/decisions` | admin secret from the `approval` section of `opencode-router.json` |
 

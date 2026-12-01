@@ -4,6 +4,7 @@
 // It lives in its own module so run-status.ts and bridge.ts can share it without
 // importing each other.
 
+import type { TelegramPreview } from "./telegram-preview.js";
 import type { ChannelName } from "./config.js";
 
 export type RunState = {
@@ -26,4 +27,8 @@ export type RunState = {
   // authoritatively remove a lingering shimmer. (D)
   nativeStatusShown?: boolean;
   completed?: boolean;
+  cancelled?: boolean;
+  telegramTurnId?: number;
+  telegramUserMessageID?: string;
+  preview?: TelegramPreview;
 };

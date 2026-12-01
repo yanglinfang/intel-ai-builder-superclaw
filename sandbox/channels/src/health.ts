@@ -1,4 +1,5 @@
 import http from "node:http";
+import { claimInboundAttachments } from "./inbound-workspace.js";
 
 import type { Logger } from "pino";
 
@@ -243,6 +244,24 @@ export async function startHealthServer(
         const refused = new ScopedSendError("scoped_token_forbidden");
         res.writeHead(refused.status, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ ok: false, code: refused.code, error: refused.message }));
+        return;
+      }
+
+      if (pathname === "/attachments/claim" && req.method === "POST") {
+        let raw = "";
+        for await (const chunk of req) {
+          raw += chunk.toString();
+          if (raw.length > 4096) { res.writeHead(413); res.end(); return; }
+        }
+        try {
+          const { nonce, sessionID } = JSON.parse(raw);
+          const grant = claimInboundAttachments(nonce, sessionID);
+          res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+          res.end(JSON.stringify(grant));
+        } catch {
+          res.writeHead(403, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: "Attachment transfer unavailable for this session" }));
+        }
         return;
       }
 

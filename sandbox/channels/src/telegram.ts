@@ -7,6 +7,7 @@ import { INBOUND_MEDIA_DOWNLOAD_TIMEOUT_MS, type InboundMessagePart, type MediaK
 import type { MediaStore } from "./media-store.js";
 import { resolveProxyAgent } from "./slack.js";
 import { chunkText } from "./text.js";
+import type { TelegramInput } from "./telegram-turns.js";
 
 export type InboundMessage = {
   channel: "telegram";
@@ -15,6 +16,7 @@ export type InboundMessage = {
   text: string;
   parts?: InboundMessagePart[];
   raw: unknown;
+  telegram?: TelegramInput;
   fromMe?: boolean;
 };
 
@@ -29,6 +31,10 @@ export type TelegramAdapter = {
   botInfo(): { id: number; username?: string; name?: string } | null;
   sendMessage(peerId: string, message: { parts: OutboundMessagePart[] }): Promise<MessageDeliveryResult>;
   sendText(peerId: string, text: string): Promise<void>;
+  sendTyping(peerId: string): Promise<void>;
+  sendDraft(peerId: string, draftId: number, text: string): Promise<void>;
+  telegramControls(peerId: string, text: string, turnId: number, action: "stop" | "retry" | "apply-edit", messageId?: number, token?: string): Promise<number>;
+
 };
 
 const MAX_TEXT_LENGTH = 4096;
@@ -257,8 +263,8 @@ export function createTelegramAdapter(
     log.error({ error: err.error }, "telegram bot error");
   });
 
-  bot.on("message", async (ctx: Context) => {
-    const msg = ctx.message;
+  const receive = async (ctx: Context, edited = false) => {
+    const msg = edited ? ctx.editedMessage : ctx.message;
     if (!msg?.chat) return;
 
     const fromId = typeof msg.from?.id === "number" ? msg.from.id : null;
@@ -350,11 +356,35 @@ export function createTelegramAdapter(
         text: textForPrompt,
         parts,
         raw: msg,
+        ...(typeof msg.message_id === "number" && fromId !== null ? {
+          telegram: { kind: edited ? "edit" as const : "message" as const, messageId: msg.message_id,
+            senderId: String(fromId), privateChat: chatType === "private",
+            ...(edited && typeof msg.edit_date === "number" ? { editDate: msg.edit_date } : {}) },
+        } : {}),
         fromMe,
       });
     } catch (error) {
       log.error({ error, peerId: msg.chat.id }, "telegram inbound handler failed");
     }
+  };
+  bot.on("message", (ctx: Context) => receive(ctx));
+  bot.on("edited_message", (ctx: Context) => receive(ctx, true));
+  bot.on("callback_query:data", async (ctx: Context) => {
+    const query = ctx.callbackQuery;
+    const message = query?.message;
+    const match = query?.data?.match(/^sc:(stop|retry|apply-edit):(\d+):([a-f0-9]{16})$/);
+    if (!query || !message || !match) return;
+    // Controls are private-chat only, authenticated by Telegram's sender ID.
+    if (message.chat.type !== "private" || query.from.id !== message.chat.id) {
+      await ctx.answerCallbackQuery({ text: "This control is not for your chat." });
+      return;
+    }
+    await ctx.answerCallbackQuery();
+    try {
+      await onMessage({ channel: "telegram", identityId: identity.id, peerId: String(message.chat.id),
+        text: "", raw: query, telegram: { kind: match[1] as TelegramInput["kind"],
+          messageId: Number(match[2]), senderId: String(query.from.id), privateChat: true, controlToken: match[3] } });
+    } catch (error) { log.warn({ error }, "telegram control failed"); }
   });
 
   const sendMessageInternal = async (
@@ -451,6 +481,30 @@ export function createTelegramAdapter(
       } catch {
         return null;
       }
+    },
+    async sendTyping(peerId: string) {
+      const chatId = parseTelegramPeerId(peerId);
+      if (chatId === null) throw invalidTelegramPeerIdError();
+      await bot.api.sendChatAction(chatId, "typing");
+    },
+    async sendDraft(peerId: string, draftId: number, text: string) {
+      const chatId = parseTelegramPeerId(peerId);
+      if (chatId === null || chatId <= 0) return;
+      // The pinned grammY types predate this Bot API method; raw dispatch supports it.
+      const raw = bot.api.raw as unknown as { sendMessageDraft(input: object, signal?: AbortSignal): Promise<unknown> };
+      await raw.sendMessageDraft({ chat_id: chatId, draft_id: draftId, text }, AbortSignal.timeout(5000));
+    },
+    async telegramControls(peerId, text, turnId, action, messageId, token) {
+      const chatId = parseTelegramPeerId(peerId);
+      if (chatId === null || chatId <= 0) throw invalidTelegramPeerIdError();
+      const label = action === "stop" ? "Stop" : action === "retry" ? "Retry in a new branch" : "Stop & apply edit in a new branch";
+      const reply_markup = { inline_keyboard: [[{ text: label, callback_data: `sc:${action}:${turnId}:${token}` }]] };
+      if (messageId !== undefined) {
+        await bot.api.editMessageText(chatId, messageId, text, { reply_markup }, AbortSignal.timeout(5000));
+        return messageId;
+      }
+      const sent = await bot.api.sendMessage(chatId, text, { reply_markup }, AbortSignal.timeout(5000));
+      return sent.message_id;
     },
     async sendMessage(peerId: string, message: { parts: OutboundMessagePart[] }) {
       return sendMessageInternal(peerId, message);
