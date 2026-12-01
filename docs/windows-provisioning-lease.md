@@ -25,4 +25,4 @@ Native provisioning tests: 73 passing tests, including seven new lease cases. Fi
 
 The public snapshot references 17 absent test modules outside provisioning, so its full `cargo test --lib` cannot compile unchanged. The 73-test provisioning subset was run from a temporary source copy excluding only those missing declarations; the production source was not altered to suppress them. This is not a full native-suite result. The production broker builds from the actual preview checkout.
 
-End-to-end UAC prompt count in the rebuilt desktop app remains a separate manual approval test. Unit and pipe tests do not claim to automate or approve Windows security dialogs.
+Live desktop validation: after manual UAC approval, the rebuilt application retained a 900-second lease and reached Ready. A subsequent normal runtime convergence returned Ready without another prompt. Telegram image OCR and document reading also completed using the local model. This does not verify repair reuse under forced ACL drift: that end-to-end prompt-count check remains pending. Unit and pipe tests do not claim to automate or approve Windows security dialogs.
