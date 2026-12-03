@@ -1,0 +1,75 @@
+{
+  "date": "2026-12-03",
+  "hardware": {
+    "gpu": "RTX 3080 Ti",
+    "vram_gib": 12,
+    "system_ram_gib": 15.9
+  },
+  "settings": {
+    "width": 768,
+    "height": 480,
+    "frames": 81,
+    "fps": 16,
+    "steps": 20,
+    "expert_split_step": 10,
+    "cfg": 3.5,
+    "sampler": "euler",
+    "scheduler": "simple",
+    "shift": 5,
+    "seed": 42,
+    "comfy_commit": "9e7bef501473f86a55fa6a2a6b8eb651e0f1ceac",
+    "loader_commit": "6ea2651e7df66d7585f6ffee804b20e92fb38b8a"
+  },
+  "render_seconds": [
+    1217.67,
+    1228.41,
+    1227.58
+  ],
+  "render_note": "Three successful runs with different images/prompts, not repeated identical trials; includes load and polling, excludes voice/assembly/restoration.",
+  "sampled_resources": {
+    "run_index": 0,
+    "interval_seconds": 15,
+    "gpu_memory_max_mib": 9011,
+    "available_system_ram_min_gib": 0.23,
+    "gpu_utilization_max_percent": 100,
+    "note": "Whole-device sampled observations, not continuous process peaks; not measured on the final aurora run."
+  },
+  "finished_walkthrough": {
+    "duration_seconds": 92.9,
+    "width": 1920,
+    "height": 1080,
+    "fps": 30,
+    "unique_generated_seconds": 5.0625,
+    "voice": "Kokoro af_heart on CPU",
+    "full_decode_passed": true,
+    "post_processing": "Wan sky receives five-frame arithmetic-mean exposure deflicker. Original image foreground is composited with a smooth alpha ramp from y=350 to 400 at native 768x480; rows 400 onward are held fixed. No optical-flow interpolation or looping."
+  },
+  "quality_checks": {
+    "raw_wan": {
+      "frames": 81,
+      "mean_adjacent_foreground_pixel_change_0_255": 1.7185922774057538,
+      "p95_adjacent_mean_sky_brightness_change_0_255": 3.4309462587890676
+    },
+    "finished_composite": {
+      "frames": 81,
+      "mean_adjacent_foreground_pixel_change_0_255": 0.002210751488095238,
+      "p95_adjacent_mean_sky_brightness_change_0_255": 1.1518156833496107
+    },
+    "audio_levels": [
+      "[Parsed_volumedetect_0 @ 000001647784fec0] mean_volume: -17.3 dB",
+      "[Parsed_volumedetect_0 @ 000001647784fec0] max_volume: -1.9 dB"
+    ],
+    "interpretation": "Foreground metric verifies the edit holds the lower image still; it is not a general model-quality score. Sky brightness is a coarse exposure measure, not a complete flicker assessment."
+  },
+  "agent_submission": {
+    "model": "bonsai-2.5-27b",
+    "calls": [
+      "get_workflow_details",
+      "execute_workflow",
+      "get_workflow_execution"
+    ],
+    "render_submissions": 1,
+    "local_model_restored": true,
+    "note": "Operator supplied the complete render brief; creative direction, editing and verification were Codex-assisted. No fully autonomous film production claim."
+  }
+}

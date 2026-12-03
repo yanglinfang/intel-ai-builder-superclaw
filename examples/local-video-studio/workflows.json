@@ -1,0 +1,123 @@
+[
+  {
+    "name": "Video Studio - render local video",
+    "description": "Render local video with Wan, Kokoro and FFmpeg. Body: {scenes:[{prompt:string,narration:string}]} with 1-6 scenes, or {} for default Wan 2.1 1.3B demo. Optional model=wan22-i2v-q4 selects Wan 2.2 A14B Q4_K_M image-to-video at 768x480, 81 frames, 16 fps, 20 steps; requires image to be an existing PNG/JPEG/WebP basename in D:/video-studio/ComfyUI/input (no paths). Example image=robot-garden-start.png. Wan 2.2 is slow on this PC. Each scene uses the same starting image; longer narration loops the generated clip. Returns asynchronous job id. Finish your response after submission; worker waits until SuperClaw is idle before unloading Bonsai. Do not poll with the local model during rendering; check later. Local model is restored afterward. Outputs copied into D:/SuperClaw/projects/video-studio/<job_id>. Execute via MCP with triggerNodeName=MCP input, inputs={webhookData:{method:POST,body:...}}. Read execution results to obtain worker output. Do not read or expose credentials.",
+    "nodes": [
+      {
+        "id": "7e0ff8c2-cdab-4a31-83d2-70c20694a200",
+        "name": "MCP input",
+        "type": "n8n-nodes-base.webhook",
+        "typeVersion": 2.1,
+        "position": [
+          0,
+          0
+        ],
+        "parameters": {
+          "httpMethod": "POST",
+          "path": "video-studio-render",
+          "authentication": "headerAuth",
+          "responseMode": "lastNode",
+          "options": {}
+        }
+      },
+      {
+        "id": "d8f60a40-5ffe-4591-abd1-279883e8e159",
+        "name": "Local video worker",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          300,
+          0
+        ],
+        "parameters": {
+          "method": "POST",
+          "url": "http://127.0.0.1:8190/jobs",
+          "authentication": "genericCredentialType",
+          "genericAuthType": "httpHeaderAuth",
+          "options": {},
+          "sendBody": true,
+          "specifyBody": "json",
+          "jsonBody": "={{ $json.body }}"
+        }
+      }
+    ],
+    "connections": {
+      "MCP input": {
+        "main": [
+          [
+            {
+              "node": "Local video worker",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      }
+    },
+    "settings": {
+      "executionOrder": "v1",
+      "availableInMCP": true
+    },
+    "active": false,
+    "id": "videoStudioDemo"
+  },
+  {
+    "name": "Video Studio - check job status (job_id)",
+    "description": "Read an existing video job. Body: {job_id:string}. Returns job status and workspace video path. Execute via MCP with triggerNodeName=MCP input, inputs={webhookData:{method:POST,body:...}}. Read execution results to obtain worker output. Do not read or expose credentials.",
+    "nodes": [
+      {
+        "id": "598f3cd0-7276-4be2-acf2-92d019269a39",
+        "name": "MCP input",
+        "type": "n8n-nodes-base.webhook",
+        "typeVersion": 2.1,
+        "position": [
+          0,
+          0
+        ],
+        "parameters": {
+          "httpMethod": "POST",
+          "path": "video-studio-status",
+          "authentication": "headerAuth",
+          "responseMode": "lastNode",
+          "options": {}
+        }
+      },
+      {
+        "id": "6c2b2f49-b22d-405b-aa74-0dbf18f0f47e",
+        "name": "Local video worker",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          300,
+          0
+        ],
+        "parameters": {
+          "method": "GET",
+          "url": "={{ 'http://127.0.0.1:8190/jobs/' + encodeURIComponent($json.body.job_id) }}",
+          "authentication": "genericCredentialType",
+          "genericAuthType": "httpHeaderAuth",
+          "options": {}
+        }
+      }
+    ],
+    "connections": {
+      "MCP input": {
+        "main": [
+          [
+            {
+              "node": "Local video worker",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      }
+    },
+    "settings": {
+      "executionOrder": "v1",
+      "availableInMCP": true
+    },
+    "active": false,
+    "id": "videoStudioStatus"
+  }
+]

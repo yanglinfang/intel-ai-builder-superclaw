@@ -1,0 +1,21 @@
+{
+  "repository": "QuantStack/Wan2.2-I2V-A14B-GGUF",
+  "wan22_files": [
+    {
+      "path": "HighNoise/Wan2.2-I2V-A14B-HighNoise-Q4_K_M.gguf",
+      "size": 9651728896,
+      "lfs": {
+        "oid": "836250abfaa3411694e2c9cf3a0cc18265329d5156d81aa116d5366b0f8f02e7"
+      }
+    },
+    {
+      "path": "LowNoise/Wan2.2-I2V-A14B-LowNoise-Q4_K_M.gguf",
+      "size": 9651728896,
+      "lfs": {
+        "oid": "e2f98d834af009d035c6b0918268f2eba0aa8a63025ce942277e2384d40b0866"
+      }
+    }
+  ],
+  "comfy_commit": "9e7bef501473f86a55fa6a2a6b8eb651e0f1ceac",
+  "gguf_loader_commit": "6ea2651e7df66d7585f6ffee804b20e92fb38b8a"
+}
